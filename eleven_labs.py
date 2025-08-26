@@ -1,11 +1,17 @@
 from elevenlabs import generate, stream, set_api_key, voices, play, save
-import time
 import os
+import sys
 
-try:
-  set_api_key(os.getenv('ELEVENLABS_API_KEY'))
-except TypeError:
-  exit("Ooops! You forgot to set ELEVENLABS_API_KEY in your environment!")
+API_KEY = os.getenv("ELEVENLABS_API_KEY")
+if not API_KEY:
+    # Print what we actually saw to help debug
+    print("ELEVENLABS_API_KEY is missing or empty in this process.")
+    print(f"Python: {sys.executable}")
+    print(f"Working dir: {os.getcwd()}")
+    sys.exit("Ooops! You forgot to set ELEVENLABS_API_KEY in your environment!")
+
+set_api_key(API_KEY)
+
 
 class ElevenLabsManager:
 

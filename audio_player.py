@@ -1,145 +1,124 @@
-import pygame
-import time
+# audio_player.py
 import os
+import time
 import asyncio
+import pygame
 import soundfile as sf
 from mutagen.mp3 import MP3
 
 class AudioManager:
+    def __init__(self, freq=48000, buffer=1024):
+        self._freq = freq
+        self._buffer = buffer
+        self._ensure_mixer()
 
-    def __init__(self):
-        # Use higher frequency to prevent audio glitching noises
-        # Use higher buffer because why not (default is 512)
-        pygame.mixer.init(frequency=48000, buffer=1024) 
+    def _ensure_mixer(self):
+        if not pygame.mixer.get_init():
+            try:
+                pygame.mixer.init(frequency=self._freq, buffer=self._buffer)
+            except Exception as e:
+                raise RuntimeError(f"Failed to init audio mixer: {e}")
+
+    def _length_seconds(self, path):
+        _, ext = os.path.splitext(path)
+        ext = ext.lower()
+        if ext == ".wav":
+            with sf.SoundFile(path) as f:
+                return f.frames / f.samplerate
+        if ext == ".mp3":
+            return MP3(path).info.length
+        # Fallback: ask pygame if available
+        try:
+            snd = pygame.mixer.Sound(path)
+            return snd.get_length()
+        except Exception:
+            return None
 
     def play_audio(self, file_path, sleep_during_playback=True, delete_file=False, play_using_music=True):
         """
-        Parameters:
-        file_path (str): path to the audio file
-        sleep_during_playback (bool): means program will wait for length of audio file before returning
-        delete_file (bool): means file is deleted after playback (note that this shouldn't be used for multithreaded function calls)
-        play_using_music (bool): means it will use Pygame Music, if false then uses pygame Sound instead
+        file_path: str
+        sleep_during_playback: block until playback finishes
+        delete_file: delete file after playback finishes
+        play_using_music: True uses pygame.mixer.music (single stream), False uses Sound (can overlap)
         """
         print(f"Playing file with pygame: {file_path}")
-        if not pygame.mixer.get_init(): # Reinitialize mixer if needed
-            pygame.mixer.init(frequency=48000, buffer=1024) 
+        self._ensure_mixer()
+
         if play_using_music:
-            # Pygame Music can only play one file at a time
             pygame.mixer.music.load(file_path)
             pygame.mixer.music.play()
+            channel = None
         else:
-            # Pygame Sound lets you play multiple sounds simultaneously
-            pygame_sound = pygame.mixer.Sound(file_path) 
-            pygame_sound.play()
+            snd = pygame.mixer.Sound(file_path)
+            channel = snd.play()
 
         if sleep_during_playback:
-            # Calculate length of the file, based on the file format
-            _, ext = os.path.splitext(file_path) # Get the extension of this file
-            if ext.lower() == '.wav':
-                wav_file = sf.SoundFile(file_path)
-                file_length = wav_file.frames / wav_file.samplerate
-                wav_file.close()
-            elif ext.lower() == '.mp3':
-                mp3_file = MP3(file_path)
-                file_length = mp3_file.info.length
+            # Prefer active status instead of a fixed sleep
+            if play_using_music:
+                while pygame.mixer.music.get_busy():
+                    pygame.time.Clock().tick(50)
             else:
-                print("Cannot play audio, unknown file type")
-                return
+                while channel is not None and channel.get_busy():
+                    pygame.time.Clock().tick(50)
 
-            # Sleep until file is done playing
-            time.sleep(file_length)
-
-            # Delete the file
             if delete_file:
-                # Stop Pygame so file can be deleted
-                # Note: this will stop the audio on other threads as well, so it's not good if you're playing multiple sounds at once
-                pygame.mixer.music.stop()
-                pygame.mixer.quit()
-                try:  
+                # Stop this stream (safeguard) and delete
+                if play_using_music:
+                    pygame.mixer.music.stop()
+                else:
+                    if channel is not None:
+                        channel.stop()
+                try:
                     os.remove(file_path)
-                    print(f"Deleted the audio file.")
+                    print("Deleted the audio file.")
                 except PermissionError:
-                    print(f"Couldn't remove {file_path} because it is being used by another process.")
+                    print(f"Couldn't remove {file_path} (in use).")
 
-    async def play_audio_async(self, file_path):
+    async def play_audio_async(self, file_path, play_using_music=False):
         """
-        Parameters:
-        file_path (str): path to the audio file
+        Non-blocking play that returns immediately; awaits roughly until done.
+        Note: music mixer is global; for concurrent sounds prefer play_using_music=False.
         """
-        print(f"Playing file with asynchronously with pygame: {file_path}")
-        if not pygame.mixer.get_init(): # Reinitialize mixer if needed
-            pygame.mixer.init(frequency=48000, buffer=1024) 
-        pygame_sound = pygame.mixer.Sound(file_path) 
-        pygame_sound.play()
+        print(f"Playing asynchronously with pygame: {file_path}")
+        self._ensure_mixer()
 
-        # Calculate length of the file, based on the file format
-        _, ext = os.path.splitext(file_path) # Get the extension of this file
-        if ext.lower() == '.wav':
-            wav_file = sf.SoundFile(file_path)
-            file_length = wav_file.frames / wav_file.samplerate
-            wav_file.close()
-        elif ext.lower() == '.mp3':
-            mp3_file = MP3(file_path)
-            file_length = mp3_file.info.length
+        if play_using_music:
+            pygame.mixer.music.load(file_path)
+            pygame.mixer.music.play()
+            # Poll busy in async loop
+            while pygame.mixer.music.get_busy():
+                await asyncio.sleep(0.02)
         else:
-            print("Cannot play audio, unknown file type")
-            return
-
-        # We must use asyncio.sleep() here because the normal time.sleep() will block the thread, even if it's in an async function
-        await asyncio.sleep(file_length)
+            snd = pygame.mixer.Sound(file_path)
+            ch = snd.play()
+            while ch is not None and ch.get_busy():
+                await asyncio.sleep(0.02)
 
 
 # TESTS
 if __name__ == '__main__':
-    audio_manager = AudioManager()
+    # Minimal self-test; ensure you have files
     MP3_FILEPATH = "TestAudio_MP3.mp3"
     WAV_FILEPATH = "TestAudio_WAV.wav"
 
-    if not os.path.exists(MP3_FILEPATH) or not os.path.exists(WAV_FILEPATH):
-        exit("Missing test audio")
-    
-    # MP3 Test
-    audio_manager.play_audio(MP3_FILEPATH)
-    print("Sleeping until next file")
-    time.sleep(3)
+    if not (os.path.exists(MP3_FILEPATH) and os.path.exists(WAV_FILEPATH)):
+        raise SystemExit("Missing test audio files.")
 
-    # Lots of MP3s at once test
-    x = 10
-    while x > 0:
-        audio_manager.play_audio(MP3_FILEPATH,False,False,False)
+    am = AudioManager()
+
+    # Single file blocking test
+    am.play_audio(MP3_FILEPATH)
+
+    # Overlapping sounds test (Sound mode)
+    for _ in range(5):
+        am.play_audio(WAV_FILEPATH, sleep_during_playback=False, play_using_music=False)
         time.sleep(0.1)
-        x -= 1
-    print("Sleeping until next file")
-    time.sleep(3)
+    time.sleep(2)
 
-    # Wav file tests
-    audio_manager.play_audio(WAV_FILEPATH)
-    print("Sleeping until next file")
-    time.sleep(3)
+    # Async test
+    async def run_async():
+        await am.play_audio_async(MP3_FILEPATH)
+        await asyncio.sleep(0.5)
+        await am.play_audio_async(WAV_FILEPATH)
 
-    # Lots of WAVs at once test
-    x = 10
-    while x > 0:
-        audio_manager.play_audio(WAV_FILEPATH,False,False,False)
-        time.sleep(0.1)
-        x -= 1
-    print("Sleeping until next file")
-    time.sleep(3)
-
-    # Async tests
-    async def async_audio_test():
-        await audio_manager.play_audio_async(MP3_FILEPATH)
-        time.sleep(1)
-        await audio_manager.play_audio_async(WAV_FILEPATH)
-        time.sleep(1)
-    print("Playing async audio")
-    asyncio.run(async_audio_test())
-
-    # Deleting file tests
-    # audio_manager.play_audio(MP3_FILEPATH, True, True)
-    # print("Sleeping until next file")
-    # time.sleep(3)
-    # audio_manager.play_audio(WAV_FILEPATH, True, True)
-    # print("Sleeping until next file")
-    # time.sleep(3)
-    
+    asyncio.run(run_async())
